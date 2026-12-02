@@ -1,4 +1,4 @@
-﻿param([string]$Version='3.6.0')
+﻿param([string]$Version='1.00')
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
 $staging=Join-Path $repo ('build\package-'+[guid]::NewGuid().ToString('N'))
