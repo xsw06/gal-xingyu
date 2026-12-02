@@ -1,0 +1,29 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Diagnostics;
+using System.Threading;
+using System.Collections.Generic;
+public static class TrackingChecks {
+ static string home,app,fixture,gameDir;static List<string> checks=new List<string>();
+ static void Assert(bool value,string name){if(!value)throw new Exception(name);checks.Add("PASS: "+name);Console.WriteLine("PASS: "+name);}
+ static PlaySession Wait(string id,int timeout){var watch=Stopwatch.StartNew();while(watch.ElapsedMilliseconds<timeout){try{var s=Sessions.Read(id);if(s.Status!="Running"&&s.Status!="Starting")return s;}catch{}Thread.Sleep(200);}throw new Exception("Session timeout: "+id);}
+ static PlaySession New(string game){var s=new PlaySession{Id=Guid.NewGuid().ToString("N"),GameId=game,Title="测试游戏",Status="Starting",StartedUtc=Sessions.Iso(DateTime.UtcNow),UpdatedUtc=Sessions.Iso(DateTime.UtcNow)};Sessions.Write(s);return s;}
+ static Process Worker(PlaySession s){return Process.Start(new ProcessStartInfo(app,"--track "+s.Id){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden});}
+ public static int Main(string[] args){try{
+  string build=Path.GetDirectoryName(typeof(Game).Assembly.Location);home=Path.Combine(build,"验证数据 "+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(home);Store.Home=home;gameDir=Path.Combine(home,"游戏 中文 [含空格]");Directory.CreateDirectory(gameDir);
+  app=Path.Combine(home,"GAL星屿.exe");File.Copy(Path.Combine(build,"GAL星屿.exe"),app);fixture=Path.Combine(gameDir,"汉化启动.exe");File.Copy(Path.Combine(build,"Fixture.exe"),fixture);File.Copy(fixture,Path.Combine(gameDir,"真实游戏 子进程.exe"));
+  Store.State=new UserState();Store.Games=new List<Game>{new Game{Id="normal",Title="普通启动",Exe=fixture,WorkingDir=gameDir,Arguments="sleep 4200"},new Game{Id="handoff",Title="汉化启动器转交",Exe=fixture,WorkingDir=gameDir,Arguments="handoff"},new Game{Id="siblings",Title="多个子进程",Exe=fixture,WorkingDir=gameDir,Arguments="siblings"},new Game{Id="missing",Title="无效程序",Exe=Path.Combine(gameDir,"缺失.exe"),WorkingDir=gameDir}};Store.SaveGames();
+  var a=New("normal");using(var w=Worker(a)){Thread.Sleep(1200);var running=Sessions.Read(a.Id);Assert(running.Status=="Running"&&running.MonitorPid==w.Id,"Independent hidden worker records a running game");var duplicate=New("normal");using(var dw=Worker(duplicate)){var ds=Wait(duplicate.Id,6000);Assert(ds.Status=="Failed"&&!ds.LaunchSucceeded,"Duplicate game start blocked by per-game mutex");}var ended=Wait(a.Id,18000);Assert(ended.Status=="Finished"&&ended.TrackedSeconds>=3.5&&ended.TrackedSeconds<6,"Normal game duration and completion recorded");Assert(!String.IsNullOrEmpty(ended.EndedUtc)&&Sessions.Date(ended.EndedUtc)>=Sessions.Date(ended.StartedUtc),"Start and end timestamps retained");}
+  var b=New("handoff");using(var w=Worker(b)){var ended=Wait(b.Id,22000);Assert(ended.Status=="Finished"&&ended.TrackedSeconds>=4&&ended.TrackedSeconds<7.5,"Short-lived wrapper hands off to real child game");}
+  var c=New("siblings");using(var w=Worker(c)){var ended=Wait(c.Id,22000);Assert(ended.Status=="Finished"&&ended.TrackedSeconds>=4&&ended.TrackedSeconds<7.5,"Overlapping child processes are counted once");}
+  var bad=New("missing");using(var w=Worker(bad)){var result=Wait(bad.Id,6000);Assert(result.Status=="Failed"&&!result.LaunchSucceeded&&result.TrackedSeconds==0,"Failed launch does not add playtime or launch count");}
+  var old=new PlaySession{Id=Guid.NewGuid().ToString("N"),GameId="interrupted",Title="中断测试",StartedUtc=Sessions.Iso(DateTime.UtcNow.AddHours(-1)),UpdatedUtc=Sessions.Iso(DateTime.UtcNow.AddMinutes(-20)),Status="Running",LaunchSucceeded=true,TrackedSeconds=321,MonitorPid=Int32.MaxValue,MonitorStartedUtc=Sessions.Iso(DateTime.UtcNow.AddHours(-1))};Sessions.Write(old);File.WriteAllText(Path.Combine(Sessions.Folder,"broken.json"),"incomplete");Sessions.Refresh();var recovered=Sessions.Read(old.Id);Assert(recovered.Status=="Interrupted"&&recovered.TrackedSeconds==321&&recovered.EndedUtc==old.UpdatedUtc,"Interrupted sessions keep checkpoint without adding offline time");Assert(Sessions.Records.Count==6,"Corrupt history file skipped without losing valid sessions");
+  Store.Pref(Store.Games[0]).Favorite=true;Store.Pref(Store.Games[0]).LaunchCount=8;Store.Pref(Store.Games[0]).LastPlayed=Sessions.Iso(DateTime.UtcNow.AddDays(-1));Store.SaveState();Assert(Sessions.For(Store.Games[0]).Count==9&&Store.Pref(Store.Games[0]).Favorite,"Legacy favorites and launch counts preserved");
+  DateTime now=DateTime.UtcNow;var known=new Dictionary<int,DateTime>{{20,now}};var reused=new List<ProcessInfo>{new ProcessInfo{Pid=20,Parent=5,Path="C:\\other\\app.exe",Name="app.exe",Started=now.AddSeconds(5)},new ProcessInfo{Pid=21,Parent=20,Path="C:\\other\\child.exe",Name="child.exe",Started=now.AddSeconds(6)}};Assert(GameMonitor.FindActive(reused,known,gameDir,now,20).Count==0,"Reused parent PID is rejected by process creation time");
+  known=new Dictionary<int,DateTime>{{20,now}};var handoff=new List<ProcessInfo>{new ProcessInfo{Pid=21,Parent=20,Path=Path.Combine(gameDir,"真实游戏.exe"),Name="真实游戏.exe",Started=now.AddSeconds(1)},new ProcessInfo{Pid=22,Parent=20,Path=Path.Combine(gameDir,"UnityCrashHandler64.exe"),Name="UnityCrashHandler64.exe",Started=now.AddSeconds(1)},new ProcessInfo{Pid=23,Parent=4,Path=Path.Combine(gameDir,"旧游戏.exe"),Name="旧游戏.exe",Started=now.AddMinutes(-5)}};Assert(GameMonitor.FindActive(handoff,known,gameDir,now,20).Select(p=>p.Pid).SequenceEqual(new[]{21}),"Crash helpers and pre-existing processes excluded");
+  Assert(Sessions.Duration(3661)=="1 小时 1 分"&&Sessions.Duration(65)=="1 分 5 秒","Duration formatting across minute and hour boundaries");
+  File.WriteAllLines(Path.Combine(build,"tracking-checks.txt"),checks,Encoding.UTF8);return 0;
+ }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}}
+}

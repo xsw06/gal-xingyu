@@ -1,0 +1,16 @@
+/build/
+/dist/
+/.checks/
+*.bak
+*.log
+/cache/
+/play-history/
+/user-data.json
+/character-preferences.json
+/appearance.json
+/wallpaper-library.json
+/profiles/
+/covers/
+/posters/
+/icons/
+/launcher-preview.png
